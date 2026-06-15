@@ -1,194 +1,115 @@
-# Regime Classifier
+# HYDRA Regime Classifier
 
-**Standalone three-state crypto regime classifier (BULL / SIDEWAYS / BEAR).**
+**Per-coin Hidden Markov Model that classifies crypto daily price action into
+three regimes: BULL / SIDEWAYS / BEAR.**
 
-Built and validated independently from any trading strategy. Output is per-coin, per-day labels you can plug into any system once accuracy meets your bar.
+This is the brain of the HYDRA trading system. The two trading sleeves consult
+it every cycle to decide whether to trade or sit in cash:
+
+- [HYDRAGRID](https://github.com/BJW333/HYDRAGRID) — trades in **SIDEWAYS**, liquidates to cash on **BEAR**
+- [HYDRAFLOW](https://github.com/BJW333/hydraflow_project) — trades only in **BULL**, flat otherwise
+- **HYDRA_regime_classifier** (this repo) — produces the regime label both sleeves gate on
 
 ---
 
-## What this is
+## What it is
 
-A classifier — nothing more. It takes daily OHLCV data and produces one label per day per coin:
+An **anchored Gaussian HMM**, trained per coin (separate model for SOL, ETH,
+LINK, AVAX), with K=3 hidden states mapped to BEAR / SIDEWAYS / BULL. Optional
+confirmation/dwell smoothing reduces label flicker so the trading sleeves don't
+whipsaw on single-day regime flutter.
 
-- `BULL` — sustained uptrend, suitable for HODL
-- `SIDEWAYS` — oscillating, suitable for grid/mean-reversion
-- `BEAR` — sustained downtrend, suitable for cash/short
+The four trained models ship in this repo (`reports/hmm_*_model.joblib`, ~2-3KB
+each), so it runs out of the box without retraining.
 
-This repo is intentionally separate from any trading strategy. The plan is to validate accuracy here first, then integrate downstream once you trust the output.
+> A note on prior versions: this repo also contains earlier rule-based and ML
+> classifier code (`regime_classifier.py`, `ml_classifier.py`) kept for
+> reference. **The HMM is the production classifier** — it's what the live bots
+> load. The rule-based path was the v3.1 baseline the HMM superseded.
+
+---
+
+## Public API
+
+The interface the live bots use:
+
+```python
+from classifier.hmm_classifier import HMMRegimeClassifier
+
+clf = HMMRegimeClassifier(models_dir="reports")
+
+# live: regime for the most recent day
+regime = clf.classify_current("SOL", daily_ohlcv_df)   # -> "BULL" | "SIDEWAYS" | "BEAR"
+
+# full history of labels
+labels = clf.classify_series("SOL", daily_ohlcv_df)    # -> pd.Series
+
+# per-day posterior probabilities for each regime
+probs = clf.get_regime_probabilities("SOL", daily_ohlcv_df)
+```
+
+`daily_ohlcv_df` is a daily OHLCV frame; the classifier computes its own feature
+pipeline (returns, volatility, trend) internally.
+
+---
+
+## Validation
+
+Validated out-of-sample with roughly **85-90% window match** to held-out regime
+segments across the four coins. Per-coin label distributions on the full
+history:
+
+| Coin | BEAR | SIDEWAYS | BULL |
+|------|------|----------|------|
+| SOL  | 13.4% | 42.1% | 44.5% |
+| ETH  | 26.4% | 34.0% | 39.7% |
+| LINK | 31.5% | 42.0% | 26.5% |
+| AVAX | 23.0% | 55.7% | 21.4% |
+
+A known characteristic: the HMM under-flags BEAR on SOL relative to its actual
+drawdowns, which is why SOL is on a watch list in the downstream live bots. Full
+validation detail is in `docs/ACCURACY.md`; the OOS report is in
+`reports/oos_validation_report.json` (regenerate locally — gitignored).
 
 ---
 
 ## Repo layout
 
-```
-regime_classifier/
-├── README.md                              # this file
-├── HOW_TO_RUN.md                          # step-by-step instructions
-│
-├── fetch_5yr_data.py                      # pulls 5yr daily OHLCV (yfinance/ccxt/cc)
-│
-├── classifier/                            # the classifier code
-│   ├── regime_classifier.py               # rule-based (current production)
-│   ├── ml_classifier.py                   # ML wrapper (drop-in when model trained)
-│   ├── ml_features.py                     # feature engineering for ML
-│   └── __init__.py
-│
-├── scripts/                               # train + evaluate
-│   ├── label_regimes_v3.py                # locked rules v3 (strict bull)
-│   ├── label_regimes_v31.py               # locked rules v3.1 (relaxed bull) — current
-│   ├── evaluate_v3.py                     # bear classifier grid search
-│   ├── evaluate_bull_v31.py               # bull classifier grid search
-│   ├── evaluate_ml.py                     # ML walk-forward (1-year)
-│   └── train_ml_5yr.py                    # ML walk-forward (5-year — full upgrade)
-│
-├── data/historical_5yr/                   # daily OHLCV (gets populated by fetch_5yr_data.py)
-│
-├── reports/                               # outputs + locked params
-│   ├── winning_params_v31.json            # current locked params
-│   ├── regime_ground_truth_v31.csv        # labeled training data
-│   ├── grid_search_bear_v3.csv            # all bear param combinations tested
-│   ├── grid_search_bull_v31.csv           # all bull param combinations tested
-│   └── ml_5yr_model.joblib                # trained ML model (after training)
-│
-└── docs/
-    ├── ACCURACY.md                        # current accuracy + how to test
-    └── INTEGRATION.md                     # how to plug into HYDRAGRID later
-```
+| path | role |
+|------|------|
+| `classifier/hmm_classifier.py` | **the production HMM classifier** (live API) |
+| `classifier/regime_classifier.py`, `ml_classifier.py`, `ml_features.py` | earlier rule-based / ML versions (reference) |
+| `reports/hmm_{SOL,ETH,LINK,AVAX}_model.joblib` | the four trained HMM models (shipped) |
+| `scripts/train_hmm.py` | train the per-coin HMMs |
+| `scripts/tune_hmm_per_coin.py` | per-coin hyperparameter tuning |
+| `scripts/validate_hmm.py`, `validate_oos.py`, `validate_walkforward.py` | validation suite |
+| `scripts/generate_labels.py` | export daily labels to CSV for the backtests to consume |
+| `fetch_5yr_data.py` | pull 5yr daily OHLCV |
+| `docs/ACCURACY.md`, `docs/INTEGRATION.md` | accuracy detail + integration notes |
 
----
-
-## Quick start
-
-### Three commands, ~15 minutes total
+## Run
 
 ```bash
-# Install dependencies
-pip install pandas numpy scikit-learn joblib yfinance ccxt requests matplotlib
+pip install -r requirements.txt   # includes hmmlearn, scikit-learn==1.5.1
 
-# Step 1: Get 5 years of daily data
-python3 fetch_5yr_data.py
+# the four models already ship in reports/ — to use them directly, just import
+# HMMRegimeClassifier as shown above.
 
-# Step 2: Train ML classifier with walk-forward validation
-python3 scripts/train_ml_5yr.py
-
-# Done. Output tells you whether ML beats the rule-based baseline.
+# to regenerate from scratch:
+python fetch_5yr_data.py               # pull daily OHLCV (CSVs are gitignored)
+python scripts/train_hmm.py            # train per-coin HMMs -> reports/*.joblib
+python scripts/validate_oos.py         # out-of-sample validation
+python scripts/generate_labels.py      # export daily label CSVs for backtests
 ```
 
-See `HOW_TO_RUN.md` for detailed walkthrough and expected output.
+> The trained models were pickled with scikit-learn 1.5.1. Use that version
+> (pinned in `requirements.txt`) to load them without a version-mismatch warning.
 
----
+## Status
 
-## Current accuracy (rule-based v3.1)
-
-Validated on 364 days of held-out test data:
-
-| State | F1 Score | Recall | Precision |
-|---|---|---|---|
-| **BEAR** | **0.654** | 0.83 | 0.54 |
-| **BULL** | 0.35 train | — | — |
-| **SIDEWAYS** | (default) | — | — |
-
-After upgrading to 5-year data with ML (expected):
-
-| State | F1 Score (target) | Expected lift |
-|---|---|---|
-| **BEAR** | 0.72-0.78 | +7-12pp |
-| **BULL** | 0.55-0.70 | +20-30pp |
-
-The ML upgrade is the path to actually-good accuracy. The rule-based ceiling on 1 year of data is ~0.65 — we've hit it. To go higher, ML needs more data.
-
-See `docs/ACCURACY.md` for the full breakdown.
-
----
-
-## Using the classifier
-
-### Rule-based (production-ready now)
-
-```python
-from classifier.regime_classifier import (
-    combined_classify, BinaryParams, BullParams
-)
-import json
-
-# Load locked parameters
-with open("reports/winning_params_v31.json") as f:
-    params = json.load(f)
-bear_params = BinaryParams(**params["bear"]["params"])
-bull_params = BullParams(**params["bull"]["params"])
-
-# Classify
-labels = combined_classify(daily_ohlcv, btc_daily, bear_params, bull_params)
-# labels["combined"] is a Series of "CASH" | "HODL" | "GRID" per day
-```
-
-### ML-based (after training)
-
-```python
-from classifier.ml_classifier import MLRegimeClassifier
-
-clf = MLRegimeClassifier()  # auto-loads reports/ml_5yr_model.joblib
-labels = clf.classify_series(daily_ohlcv, btc_daily)
-# Returns Series of "BULL" | "SIDEWAYS" | "BEAR" per day
-```
-
-Same interface, different internals. Swap based on which has higher accuracy.
-
----
-
-## When to integrate with HYDRAGRID
-
-Once you trust the classification accuracy. Suggested criteria:
-
-- Bear F1 ≥ 0.70 on walk-forward (currently 0.65 — needs 5yr ML)
-- Bull F1 ≥ 0.60 on walk-forward (currently 0.35 — major upgrade needed)
-- Stable across multiple market periods (no fold below 0.60)
-
-Once those bars are met, see `docs/INTEGRATION.md` for how to plug it into the trading bot.
-
----
-
-## What's not in this repo
-
-- Trading logic
-- Backtest engine
-- Live execution code
-- Strategy P&L analysis
-
-Those live in HYDRAGRID. This repo is purely about producing accurate regime labels.
-
----
-
-## Locked parameters (current)
-
-From `reports/winning_params_v31.json`:
-
-```json
-{
-  "bear": {
-    "adx_threshold": 22.0,
-    "ma50_slope_threshold": -0.02,
-    "btc_dd_threshold": -0.15,
-    "vote_threshold": 1,
-    "confirmation_days": 5,
-    "dwell_days": 5
-  },
-  "bull": {
-    "adx_threshold": 22.0,
-    "ma200_offset_threshold": 0.08,
-    "ma50_slope_threshold": 0.02,
-    "momentum_threshold": 0.05,
-    "vote_threshold": 1,
-    "confirmation_days": 2,
-    "dwell_days": 5
-  }
-}
-```
-
-These came from grid search across thousands of parameter combinations. Locked after train/test validation.
-
----
+In production — gating both HYDRA trading sleeves live in paper trading.
+Research/educational code, not financial advice.
 
 ## License
 
-MIT — your code, do what you want with it.
+MIT
