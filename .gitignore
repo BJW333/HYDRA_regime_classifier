@@ -1,0 +1,34 @@
+# ---- OS / editor junk ----
+.DS_Store
+**/.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# ---- Python ----
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# ---- secrets / local env (never commit) ----
+.env
+*.env
+secrets.*
+*credentials*
+
+# ---- market data (regenerate with fetch_5yr_data.py) ----
+data/historical_5yr/
+data/hmm_labels/
+*.csv
+
+# ---- generated plots ----
+*.png
+
+# ---- reports/: ignore json + csv, but KEEP trained .joblib models ----
+reports/*.json
+!reports/*.joblib
